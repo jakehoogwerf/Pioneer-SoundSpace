@@ -2224,8 +2224,11 @@ body.has-player-bar {
     <div class="controls">
       <input id="linkInput" placeholder="Paste a YouTube link..." inputmode="url">
       <button class="btn btn-gold btn-lg" id="addBtn" onclick="addSong()">Add Song</button>
+      <button class="btn btn-outline btn-lg" id="uploadMp4Btn" onclick="document.getElementById('mp4Input').click()">&#127916; Upload MP4</button>
+      <input type="file" id="mp4Input" accept="video/mp4,audio/mp4,.mp4" style="display:none;" onchange="uploadMp4(event)">
     </div>
     <div id="addFeedback" style="margin-top:8px;font-size:13px;font-weight:600;min-height:18px;"></div>
+    <div style="margin-top:4px;font-size:11.5px;color:var(--text-subtle);">MP4 files up to 50&nbsp;MB play sound only. <a href="#" onclick="testMp4Uploads(); return false;" style="color:inherit;text-decoration:underline;">Check MP4 upload setup</a></div>
   </div>
 
   <!-- Song Request Panel (student-facing) -->
@@ -2561,8 +2564,15 @@ function esc(s) {
     .replace(/'/g,'&#39;');
 }
 
+// Uploaded MP4s have no YouTube thumbnail, so they get a little film tile.
+var FILE_TILE_URI = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100" viewBox="0 0 160 100">' +
+  '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1B3A5C"/><stop offset="1" stop-color="#2A7F9E"/></linearGradient></defs>' +
+  '<rect width="160" height="100" fill="url(#g)"/>' +
+  '<text x="80" y="66" font-size="46" text-anchor="middle">\ud83c\udfac</text></svg>');
+
 function thumbUrl(id) {
-  return 'https://img.youtube.com/vi/' + id + '/mqdefault.jpg';
+  return isFileId(id) ? FILE_TILE_URI : 'https://img.youtube.com/vi/' + id + '/mqdefault.jpg';
 }
 
 function extractYTId(url) {
@@ -2918,7 +2928,7 @@ function setVolume(v) {
   v = parseInt(v, 10);
   currentVolume = v;
   isMuted = (v === 0);
-  if (ytPlayer && ytPlayer.setVolume) { try { ytPlayer.setVolume(v); } catch(e) {} }
+  mpSetVolume(v);
   localStorage.setItem('pvs_volume', v);
   updateVolumeIcon();
 }
@@ -2942,6 +2952,95 @@ function updateVolumeIcon() {
 }
 
 // ── YouTube Player ───────────────────────────────────
+// ── Uploaded MP4 files (sound only) ────────────────────
+// An uploaded MP4 plays through a plain hidden audio element instead of the
+// YouTube player. Everything else (controls, progress bar, pause/lock,
+// volume, likes...) talks to whichever player is active through the mp*
+// helpers below, so it doesn't need to know which kind of song is playing.
+var fileAudio = null;
+var activeBackend = 'yt';   // which player currently owns playback: 'yt' or 'file'
+var fileErrorStreak = 0;
+
+// Uploaded songs have ids of f_ + 20 characters (22 in all); YouTube ids are
+// always exactly 11, so the two can never be confused.
+function isFileId(id) { return typeof id === 'string' && id.length > 11 && id.indexOf('f_') === 0; }
+function isFileSong(song) { return !!(song && song.src && isFileId(song.id)); }
+// Copies a song, keeping its file link (uploaded songs carry a src).
+function songCopy(s) { var o = { id: s.id, title: s.title }; if (s.src) o.src = s.src; return o; }
+
+function mpExists() { return activeBackend === 'file' ? !!fileAudio : !!ytPlayer; }
+function mpPlay() {
+  try {
+    if (activeBackend === 'file') { if (fileAudio) { var p = fileAudio.play(); if (p && p.catch) p.catch(function() {}); } }
+    else if (ytPlayer) ytPlayer.playVideo();
+  } catch (e) {}
+}
+function mpPause() {
+  try { if (activeBackend === 'file') { if (fileAudio) fileAudio.pause(); } else if (ytPlayer) ytPlayer.pauseVideo(); } catch (e) {}
+}
+function mpStop() {
+  if (ytPlayer) { try { ytPlayer.stopVideo(); } catch (e) {} }
+  if (fileAudio) { try { fileAudio.pause(); fileAudio.currentTime = 0; } catch (e) {} }
+}
+function mpDuration() {
+  try {
+    if (activeBackend === 'file') { var d = fileAudio ? fileAudio.duration : 0; return isFinite(d) ? d : 0; }
+    return (ytPlayer && ytPlayer.getDuration) ? ytPlayer.getDuration() : 0;
+  } catch (e) { return 0; }
+}
+function mpTime() {
+  try {
+    if (activeBackend === 'file') return fileAudio ? (fileAudio.currentTime || 0) : 0;
+    return (ytPlayer && ytPlayer.getCurrentTime) ? ytPlayer.getCurrentTime() : 0;
+  } catch (e) { return 0; }
+}
+function mpSeek(sec) {
+  try { if (activeBackend === 'file') { if (fileAudio) fileAudio.currentTime = sec; } else if (ytPlayer) ytPlayer.seekTo(sec, true); } catch (e) {}
+}
+function mpSetVolume(v) {
+  if (ytPlayer && ytPlayer.setVolume) { try { ytPlayer.setVolume(v); } catch (e) {} }
+  if (fileAudio) { try { fileAudio.volume = Math.max(0, Math.min(1, v / 100)); } catch (e) {} }
+}
+
+function ensureFileAudio() {
+  if (fileAudio) return fileAudio;
+  fileAudio = new Audio();
+  fileAudio.preload = 'auto';
+  // Map the audio element's events onto the same 0 / 1 / 2 codes YouTube uses.
+  fileAudio.addEventListener('playing', function() { if (activeBackend !== 'file') return; fileErrorStreak = 0; handlePlayerState(1); });
+  fileAudio.addEventListener('pause',   function() { if (activeBackend === 'file' && !fileAudio.ended) handlePlayerState(2); });
+  fileAudio.addEventListener('ended',   function() { if (activeBackend === 'file') handlePlayerState(0); });
+  fileAudio.addEventListener('error',   function() { if (activeBackend === 'file') handleFileError(); });
+  return fileAudio;
+}
+
+function startFilePlayback(song) {
+  if (ytPlayer) { try { ytPlayer.stopVideo(); } catch (e) {} } // make sure YouTube is silent first
+  activeBackend = 'file';
+  var a = ensureFileAudio();
+  a.src = song.src;
+  try { a.volume = Math.max(0, Math.min(1, currentVolume / 100)); } catch (e) {}
+  var p = a.play();
+  if (p && p.catch) p.catch(function(err) {
+    // Another song replacing this one is fine. Being blocked from starting on
+    // its own (the browser wants a click first) is not - show it as paused so
+    // a tap on Play works.
+    if (activeBackend !== 'file' || (err && err.name === 'AbortError')) return;
+    isPlaying = false; stopProgressTimer(); updatePlayBtn();
+  });
+}
+
+function handleFileError() {
+  fileErrorStreak++;
+  isPlaying = false; stopProgressTimer(); updatePlayBtn();
+  var el = document.getElementById('nowPlaying');
+  if (el) el.textContent = '\u26a0 This uploaded file could not be played';
+  // Move on to the next song - but not forever if every file is broken.
+  if (playlist.length > 1 && fileErrorStreak <= playlist.length) {
+    setTimeout(function() { if (activeBackend === 'file' && !isPlaying) next(); }, 1500);
+  }
+}
+
 function onYouTubeIframeAPIReady() {
   ytReady = true;
   if (pendingPlay !== null) { var i = pendingPlay; pendingPlay = null; play(i); }
@@ -2951,22 +3050,29 @@ function play(index) {
   if ((classPaused || classLocked) && !teacherMode) return;
   if (!playlist.length || index < 0 || index >= playlist.length) return;
   currentIndex = index;
+  var song = playlist[index];
 
-  if (!ytReady) { pendingPlay = index; return; }
-
-  if (!ytPlayer) {
-    ytPlayer = new YT.Player('player', {
-      width: '1', height: '1',
-      videoId: playlist[index].id,
-      playerVars: { autoplay: 1, playsinline: 1, rel: 0 },
-      events: {
-        onReady: function(e) { e.target.setVolume(currentVolume); e.target.playVideo(); },
-        onStateChange: onPlayerStateChange
-      }
-    });
+  if (isFileSong(song)) {
+    startFilePlayback(song); // a plain audio element - needs no YouTube at all
   } else {
-    ytPlayer.loadVideoById(playlist[index].id);
-    try { ytPlayer.setVolume(currentVolume); } catch(e) {}
+    if (!ytReady) { pendingPlay = index; return; }
+    activeBackend = 'yt';
+    if (fileAudio) { try { fileAudio.pause(); } catch (e) {} } // an uploaded file must not keep playing underneath
+
+    if (!ytPlayer) {
+      ytPlayer = new YT.Player('player', {
+        width: '1', height: '1',
+        videoId: song.id,
+        playerVars: { autoplay: 1, playsinline: 1, rel: 0 },
+        events: {
+          onReady: function(e) { e.target.setVolume(currentVolume); e.target.playVideo(); },
+          onStateChange: onPlayerStateChange
+        }
+      });
+    } else {
+      ytPlayer.loadVideoById(song.id);
+      try { ytPlayer.setVolume(currentVolume); } catch(e) {}
+    }
   }
 
   isPlaying = true;
@@ -2981,18 +3087,22 @@ function play(index) {
 }
 
 function onPlayerStateChange(e) {
-  if (e.data === YT.PlayerState.ENDED) {
+  if (activeBackend !== 'yt') return; // ignore leftover YouTube events while an uploaded file is playing
+  handlePlayerState(e.data);
+}
+
+// 0 = ended, 1 = playing, 2 = paused (the codes YouTube uses; the audio
+// element for uploaded files is mapped onto the same ones).
+function handlePlayerState(state) {
+  if (state === 0) {
     repeatMode === 'one' ? play(currentIndex) : next();
     return;
   }
-  if (e.data === YT.PlayerState.PLAYING) {
-    if ((classPaused || classLocked) && !teacherMode) {
-      try { ytPlayer.pauseVideo(); } catch(err) {}
-      return;
-    }
+  if (state === 1) {
+    if ((classPaused || classLocked) && !teacherMode) { mpPause(); return; }
     isPlaying = true;
     startProgressTimer();
-  } else if (e.data === YT.PlayerState.PAUSED) {
+  } else if (state === 2) {
     isPlaying = false;
     stopProgressTimer();
   }
@@ -3002,8 +3112,8 @@ function onPlayerStateChange(e) {
 function togglePlay() {
   if ((classPaused || classLocked) && !teacherMode) return;
   if (currentIndex < 0) { if (playlist.length) play(0); return; }
-  if (!ytPlayer) return;
-  try { isPlaying ? ytPlayer.pauseVideo() : ytPlayer.playVideo(); } catch(e) {}
+  if (!mpExists()) return;
+  try { isPlaying ? mpPause() : mpPlay(); } catch(e) {}
 }
 
 // ── Liked Songs (student-facing, per-browser, per-class) ────
@@ -3079,7 +3189,7 @@ function renderLikedPanel() {
   panel.style.display = '';
   var likedSongs = playlist.filter(function(s) { return likedIds.has(s.id); });
   wrap.innerHTML = likedSongs.map(function(s) {
-    return '<div class="recent-item" onclick="playById(' + JSON.stringify(s.id) + ')">' +
+    return '<div class="recent-item" onclick="playById(' + esc(JSON.stringify(s.id)) + ')">' +
       '<div class="recent-item-thumb"><img src="' + thumbUrl(s.id) + '" alt="" loading="lazy"></div>' +
       '<div class="recent-item-title">' + esc(s.title) + '</div></div>';
   }).join('');
@@ -3151,10 +3261,10 @@ function setTimeDisplay(cur, dur) {
 function startProgressTimer() {
   stopProgressTimer();
   progressTimer = setInterval(function() {
-    if (!ytPlayer || !ytPlayer.getDuration) return;
+    if (!mpExists()) return;
     try {
-      var d = ytPlayer.getDuration();
-      var t = ytPlayer.getCurrentTime();
+      var d = mpDuration();
+      var t = mpTime();
       if (d > 0) setProgress(t / d);
       setTimeDisplay(t, d);
     } catch(e) {}
@@ -3176,14 +3286,14 @@ function stopProgressTimer() {
     var thumb = document.getElementById('progressThumb');
     if (fill)  fill.style.width = (ratio*100) + '%';
     if (thumb) thumb.style.left = (ratio*100) + '%';
-    if (ytPlayer && ytPlayer.getDuration) {
-      var d = ytPlayer.getDuration();
+    if (mpExists()) {
+      var d = mpDuration();
       if (d > 0) setTimeDisplay(ratio * d, d);
     }
     return ratio;
   }
   function onDown(e) {
-    if (!ytPlayer || !ytPlayer.getDuration) return;
+    if (!mpExists()) return;
     e.preventDefault(); isSeeking = true; bar.classList.add('is-seeking'); seekTo(e);
     var mv = e.type === 'mousedown' ? 'mousemove' : 'touchmove';
     var up = e.type === 'mousedown' ? 'mouseup'   : 'touchend';
@@ -3196,9 +3306,9 @@ function stopProgressTimer() {
     isSeeking = false; bar.classList.remove('is-seeking');
     document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp);
     document.removeEventListener('touchmove', onMove); document.removeEventListener('touchend', onUp);
-    if (ytPlayer && ytPlayer.getDuration) {
-      var d = ytPlayer.getDuration();
-      if (d > 0) ytPlayer.seekTo(ratio * d, true);
+    if (mpExists()) {
+      var d = mpDuration();
+      if (d > 0) mpSeek(ratio * d);
     }
   }
   bar.addEventListener('mousedown', onDown);
@@ -3604,7 +3714,7 @@ async function deleteSong(index) {
 
   if (index === currentIndex) {
     currentIndex = -1; isPlaying = false;
-    if (ytPlayer) { try { ytPlayer.stopVideo(); } catch(e) {} }
+    mpStop();
     stopProgressTimer(); setProgress(0);
     if (playlist.length > 0) setTimeout(function() { play(Math.min(index, playlist.length - 1)); }, 300);
   } else if (index < currentIndex) {
@@ -3632,7 +3742,7 @@ async function deleteSelected() {
     var song = playlist[idx];
     if (song && song.id) { deletedIds.add(song.id); banSong(song.id); setTimeout(function() { deletedIds.delete(song.id); }, 30000); }
     playlist.splice(idx, 1);
-    if (idx === currentIndex) { currentIndex = -1; isPlaying = false; if (ytPlayer) { try { ytPlayer.stopVideo(); } catch(e) {} } stopProgressTimer(); setProgress(0); }
+    if (idx === currentIndex) { currentIndex = -1; isPlaying = false; mpStop(); stopProgressTimer(); setProgress(0); }
     else if (idx < currentIndex) currentIndex--;
   });
   render(); updateNowPlaying(); updatePlayBtn();
@@ -3746,7 +3856,7 @@ async function pollServer() {
         if (ni !== -1) { currentIndex = ni; }
         else {
           currentIndex = -1; isPlaying = false;
-          if (ytPlayer) { try { ytPlayer.stopVideo(); } catch(e) {} }
+          mpStop();
           stopProgressTimer(); setProgress(0);
           if (playlist.length > 0) setTimeout(function() { play(Math.min(oldIdx, playlist.length-1)); }, 300);
         }
@@ -3799,7 +3909,7 @@ function addToRecent(song) {
   try {
     var r = JSON.parse(localStorage.getItem('pvs_recent') || '[]');
     r = r.filter(function(s) { return s.id !== song.id; });
-    r.unshift({ id: song.id, title: song.title });
+    r.unshift(songCopy(song));
     if (r.length > 10) r = r.slice(0, 10);
     localStorage.setItem('pvs_recent', JSON.stringify(r));
     renderRecent();
@@ -3816,13 +3926,13 @@ function renderRecent() {
   if (!recent.length) { panel.style.display = 'none'; return; }
   panel.style.display = '';
   wrap.innerHTML = recent.map(function(s) {
-    return '<div class="recent-item" onclick="playOrAdd(' + JSON.stringify(s.id) + ',' + JSON.stringify(s.title) + ')">' +
+    return '<div class="recent-item" onclick="playOrAdd(' + esc(JSON.stringify(s.id)) + ',' + esc(JSON.stringify(s.title)) + ',' + esc(JSON.stringify(s.src || '')) + ')">' +
       '<div class="recent-item-thumb"><img src="' + thumbUrl(s.id) + '" alt="" loading="lazy"></div>' +
       '<div class="recent-item-title">' + esc(s.title) + '</div></div>';
   }).join('');
 }
 
-function playOrAdd(id, title) {
+function playOrAdd(id, title, src) {
   var idx = playlist.findIndex(function(s) { return s.id === id; });
   if (idx >= 0) { play(idx); return; }
   // Only a teacher may add to the shared class playlist, and only once the
@@ -3830,7 +3940,7 @@ function playOrAdd(id, title) {
   // copy could overwrite the server's playlist with just this one song.
   if (!teacherMode || !playlistLoaded) return;
   if (bannedIds.has(id)) return;
-  playlist.push({ id: id, title: title });
+  playlist.push(songCopy({ id: id, title: title, src: src || undefined }));
   render();
   play(playlist.length - 1);
   lastSnap = JSON.stringify(playlist);
@@ -3848,6 +3958,7 @@ async function unlockTeacher() {
       await togglePauseAll();
     }
     teacherMode = false;
+    mediaPassword = null; // forget the upload password when the tools are locked
     sessionStorage.setItem(TEACHER_SESSION_KEY, 'false');
     applyTeacherUI(); updatePauseUI(); render(); return;
   }
@@ -3871,7 +3982,7 @@ function deselectAll() { selectedSongs.clear(); render(); }
 function copySelected() {
   if (!selectedSongs.size) { alert('Select songs first.'); return; }
   var songs = [];
-  selectedSongs.forEach(function(i) { if (playlist[i]) songs.push({ id: playlist[i].id, title: playlist[i].title }); });
+  selectedSongs.forEach(function(i) { if (playlist[i]) songs.push(songCopy(playlist[i])); });
   localStorage.setItem('pvs_clipboard', JSON.stringify(songs));
   alert('Copied ' + songs.length + ' song(s). Go to another class and Paste.');
   updatePasteBtn();
@@ -3892,10 +4003,166 @@ async function pasteSongs() {
   if (!songs.length) return;
   if (!requirePlaylistLoaded()) return;
   var existing = new Set(playlist.map(function(s) { return s.id; }));
-  songs.forEach(function(s) { if (!existing.has(s.id)) playlist.push({ id: s.id, title: s.title }); });
+  songs.forEach(function(s) { if (!existing.has(s.id)) playlist.push(songCopy(s)); });
   render(); updateNowPlaying();
   lastSnap = JSON.stringify(playlist);
   await savePlaylist(lastSnap);
+}
+
+// ── MP4 uploads ────────────────────────────────────────
+// The file goes straight from this browser to Supabase Storage using a
+// one-time link the server hands out after checking the teacher password
+// (Netlify itself can't take files this big).
+var MEDIA_MAX_BYTES = 50 * 1024 * 1024;
+var mediaPassword = null;   // kept in memory only, for this tab, until the tools are locked
+var mediaBusy = false;
+
+function mediaSay(msg, kind) {
+  var fb = document.getElementById('addFeedback');
+  if (!fb) return;
+  fb.style.color = kind === 'error' ? 'var(--danger-text)' : kind === 'ok' ? 'var(--green)' : 'var(--text-muted)';
+  fb.textContent = msg;
+}
+function mediaMB(bytes) { return (bytes / 1048576).toFixed(1); }
+function friendlyTitle(filename) {
+  return String(filename).replace(/\.(mp4|m4a)$/i, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || 'Uploaded song';
+}
+function setUploadBusy(busy) {
+  mediaBusy = busy;
+  ['uploadMp4Btn', 'addBtn'].forEach(function(id) { var b = document.getElementById(id); if (b) b.disabled = busy; });
+}
+
+async function postJson(url, payload) {
+  try {
+    var res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    var body = {};
+    try { body = await res.json(); } catch (e) {}
+    return { status: res.status, body: body || {} };
+  } catch (e) { return { status: 0, body: { error: 'network' } }; }
+}
+
+function describeMediaError(r) {
+  var b = r.body || {}, e = b.error;
+  if (e === 'locked') return 'Too many wrong passwords - uploads are locked for ' + (b.minutes || 10) + ' minutes.';
+  if (e === 'not_configured') return "MP4 uploads aren't set up yet (still missing: " + ((b.missing || []).join(', ') || 'some settings') + '). See the setup steps.';
+  if (e === 'table_missing') return 'MP4 upload setup in Supabase is incomplete - run add-mp4-uploads.sql.';
+  if (e === 'storage_full') return 'Storage is full (' + b.usedMB + ' MB of ' + b.quotaMB + ' MB used). Remove some uploaded songs first.';
+  if (e === 'too_big') return 'That file is over the ' + (b.maxMB || 50) + ' MB limit.';
+  if (e === 'not_mp4') return 'That is not an MP4 file.';
+  if (e === 'storage_error') return 'Supabase storage did not respond properly. Try "Check MP4 upload setup".';
+  if (r.status === 0) return "Couldn't reach the server - check the connection and try again.";
+  return 'Upload could not start (error ' + r.status + '). Try "Check MP4 upload setup".';
+}
+
+// Asks the server for permission to upload. Prompts for the teacher password
+// (once per unlocked session) and gives one retry if it was mistyped.
+async function getUploadGrant(file) {
+  for (var attempt = 0; attempt < 2; attempt++) {
+    if (!mediaPassword) {
+      var pw = await promptPassword('Teacher password (to upload)');
+      if (!pw) return null;
+      mediaPassword = pw.trim();
+    }
+    mediaSay('Checking permission...');
+    var r = await postJson('/api/media/upload-url', { password: mediaPassword, filename: file.name, size: file.size, type: file.type });
+    if (r.status === 200 && r.body && r.body.uploadUrl) return r.body;
+    if (r.status === 401) {
+      mediaPassword = null;
+      if (attempt === 0) { alert('That password was not accepted. Please try again.'); continue; }
+      mediaSay('Password not accepted.', 'error');
+      return null;
+    }
+    mediaSay(describeMediaError(r), 'error');
+    return null;
+  }
+  return null;
+}
+
+// PUT the file to the signed link, exactly the way Supabase's own client
+// does (a multipart form: a cacheControl field, then the file under an
+// empty field name). XMLHttpRequest, because fetch can't report progress.
+function uploadWithProgress(url, file, onProgress) {
+  return new Promise(function(resolve, reject) {
+    var blob = /^(video|audio)\/mp4$/i.test(file.type) ? file : file.slice(0, file.size, 'video/mp4');
+    var form = new FormData();
+    form.append('cacheControl', '31536000');
+    form.append('', blob, 'song.mp4');
+    var xhr = new XMLHttpRequest();
+    xhr.open('PUT', url);
+    xhr.upload.onprogress = function(e) { if (e.lengthComputable) onProgress(Math.round(e.loaded / e.total * 100)); };
+    xhr.onload = function() {
+      if (xhr.status >= 200 && xhr.status < 300) { resolve(); return; }
+      var msg = '';
+      try { msg = JSON.parse(xhr.responseText).message || ''; } catch (e) {}
+      reject(new Error('Supabase refused the file (error ' + xhr.status + (msg ? ': ' + msg : '') + ').'));
+    };
+    xhr.onerror = function() { reject(new Error("The upload was interrupted - couldn't reach Supabase.")); };
+    xhr.ontimeout = function() { reject(new Error('The upload timed out.')); };
+    xhr.send(form);
+  });
+}
+
+async function uploadMp4(event) {
+  var input = event.target;
+  var file = input.files && input.files[0];
+  input.value = ''; // so the same file can be chosen again later
+  if (!file || mediaBusy) return;
+  if (!requirePlaylistLoaded()) return;
+
+  if (!(/^(video|audio)\/mp4$/i.test(file.type) || /\.mp4$/i.test(file.name))) { mediaSay('That is not an MP4 file.', 'error'); return; }
+  if (file.size === 0) { mediaSay('That file is empty.', 'error'); return; }
+  if (file.size > MEDIA_MAX_BYTES) {
+    mediaSay('That file is ' + mediaMB(file.size) + ' MB - the limit is 50 MB. A shorter clip, or the audio on its own, will be smaller.', 'error');
+    return;
+  }
+  var title = window.prompt('What should this song be called?', friendlyTitle(file.name));
+  if (title === null) return;
+  title = (title.trim() || friendlyTitle(file.name)).slice(0, 300);
+
+  setUploadBusy(true);
+  var keepMessage = false;
+  try {
+    var grant = await getUploadGrant(file);
+    if (!grant) { keepMessage = true; return; }
+    mediaSay('Uploading 0%...');
+    await uploadWithProgress(grant.uploadUrl, file, function(pct) { mediaSay('Uploading ' + pct + '%...'); });
+
+    playlist.push({ id: grant.id, title: title, src: grant.publicUrl });
+    render();
+    lastSnap = JSON.stringify(playlist);
+    var saved = await savePlaylist(lastSnap);
+    if (saved.ok) { mediaSay('Added: ' + title, 'ok'); }
+    else { keepMessage = true; mediaSay('The file uploaded, but the playlist did NOT save (' + (saved.error || 'error') + ') - it will disappear on refresh.', 'error'); }
+  } catch (err) {
+    keepMessage = true;
+    mediaSay((err && err.message) || 'The upload failed.', 'error');
+  } finally {
+    setUploadBusy(false);
+    var fb = document.getElementById('addFeedback');
+    setTimeout(function() { if (fb && !mediaBusy) fb.textContent = ''; }, keepMessage ? 15000 : 4000);
+  }
+}
+
+// Runs the server's end-to-end check (storage, bucket, upload, download,
+// clean-up) and reports each step, so a setup problem says which step failed.
+async function testMp4Uploads() {
+  if (mediaBusy) return;
+  if (!mediaPassword) {
+    var pw = await promptPassword('Teacher password (to run the check)');
+    if (!pw) return;
+    mediaPassword = pw.trim();
+  }
+  mediaSay('Checking MP4 upload setup...');
+  var r = await postJson('/api/media/selftest', { password: mediaPassword });
+  if (r.status === 401) { mediaPassword = null; mediaSay('', ''); alert('That password was not accepted.'); return; }
+  if (r.body && r.body.steps) {
+    mediaSay(r.body.ok ? 'MP4 uploads are working.' : 'MP4 upload setup has a problem - see the message.', r.body.ok ? 'ok' : 'error');
+    alert((r.body.ok ? 'MP4 uploads are set up correctly.\n\n' : 'MP4 upload check found a problem:\n\n') +
+      r.body.steps.map(function(s) { return (s.ok ? '\u2714 ' : '\u2718 ') + s.step + (s.detail ? '  -  ' + s.detail : ''); }).join('\n'));
+    return;
+  }
+  mediaSay(describeMediaError(r), 'error');
+  alert(describeMediaError(r));
 }
 
 // ── Export / Import Playlist ─────────────────────────
@@ -3903,7 +4170,7 @@ function exportPlaylist() {
   var data = {
     class: classParam,
     exportedAt: new Date().toISOString(),
-    songs: playlist.map(function(s) { return { id: s.id, title: s.title }; })
+    songs: playlist.map(songCopy)
   };
   var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   var url = URL.createObjectURL(blob);
@@ -3954,7 +4221,9 @@ async function importPlaylist(event) {
     if (!s || typeof s.id !== 'string') return;
     if (seen.has(s.id)) return;
     seen.add(s.id);
-    cleaned.push({ id: s.id, title: typeof s.title === 'string' && s.title ? s.title : 'YouTube Video' });
+    var item = { id: s.id, title: typeof s.title === 'string' && s.title ? s.title : 'YouTube Video' };
+    if (typeof s.src === 'string' && s.src) item.src = s.src;
+    cleaned.push(item);
   });
 
   if (!cleaned.length) {
@@ -4037,14 +4306,14 @@ function updatePauseUI() {
   // tracking var - pausing an already-paused player is a harmless no-op,
   // and this avoids missing the pause entirely on a timing race. Applies
   // to the teacher's own device too, not just students.
-  if (ytPlayer) {
+  if (mpExists()) {
     if (shouldBePaused) {
       forcePausedActive = true;
-      try { ytPlayer.pauseVideo(); } catch(e) {}
+      mpPause();
     } else if (forcePausedActive) {
       // Just lifted - resume playback automatically, symmetric with pause.
       forcePausedActive = false;
-      if (currentIndex >= 0) { try { ytPlayer.playVideo(); } catch(e) {} }
+      if (currentIndex >= 0) mpPlay();
     }
   }
 
@@ -4087,8 +4356,8 @@ function tickSchedule() {
   var now = new Date(); var cur = now.getHours()*60+now.getMinutes();
   var s = toMins(schedStart); var e = toMins(schedEnd);
   var inWin = s <= e ? (cur >= s && cur < e) : (cur >= s || cur < e);
-  if (inWin && !isPlaying && playlist.length) { currentIndex < 0 ? play(0) : (function(){ try { ytPlayer && ytPlayer.playVideo(); isPlaying=true; updatePlayBtn(); } catch(err){} })(); }
-  else if (!inWin && isPlaying) { try { ytPlayer && ytPlayer.pauseVideo(); } catch(err){} }
+  if (inWin && !isPlaying && playlist.length) { currentIndex < 0 ? play(0) : (function(){ try { mpPlay(); isPlaying=true; updatePlayBtn(); } catch(err){} })(); }
+  else if (!inWin && isPlaying) { try { mpPause(); } catch(err){} }
   var st = document.getElementById('scheduleStatus');
   if (st) { st.textContent = inWin ? '\u25b6 Playing' : '\u23f8 Waiting...'; st.style.color = inWin ? 'var(--accent)' : 'var(--text-muted)'; }
 }
@@ -4354,7 +4623,7 @@ async function adminClearCurrent() {
   if (!requirePlaylistLoaded()) return;
   if (!confirm('Clear the current playlist?')) return;
   playlist = []; currentIndex = -1; isPlaying = false;
-  if (ytPlayer) { try { ytPlayer.stopVideo(); } catch(e) {} }
+  mpStop();
   stopProgressTimer(); setProgress(0);
   lastSnap = '[]';
   var cleared = await savePlaylist('[]', true);
@@ -4366,7 +4635,7 @@ async function adminClearAll() {
   if (!confirm('Clear ALL class playlists?')) return;
   await Promise.all(ALL_CLASSES.map(function(c){ return fetch('/api/playlist/'+encodeURIComponent(c)+'?confirm=true',{method:'PUT',headers:{'Content-Type':'application/json'},body:'[]'}).catch(function(){}); }));
   playlist=[]; currentIndex=-1; isPlaying=false;
-  if(ytPlayer){try{ytPlayer.stopVideo();}catch(e){}}
+  mpStop();
   stopProgressTimer(); setProgress(0); lastSnap='[]';
   render(); updateNowPlaying(); updatePlayBtn();
   alert('All playlists cleared.');
@@ -4412,6 +4681,7 @@ async function backfillTitles() {
   var changed = false;
   for (var i = 0; i < playlist.length; i++) {
     var s = playlist[i];
+    if (isFileSong(s)) continue; // uploaded files aren't on YouTube
     if (!s.title || s.title === 'YouTube Video' || s.title === 'Loading...') {
       try {
         var res = await fetch('https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=' + encodeURIComponent(s.id) + '&format=json');
