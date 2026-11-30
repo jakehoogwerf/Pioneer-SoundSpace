@@ -2224,11 +2224,11 @@ body.has-player-bar {
     <div class="controls">
       <input id="linkInput" placeholder="Paste a YouTube link..." inputmode="url">
       <button class="btn btn-gold btn-lg" id="addBtn" onclick="addSong()">Add Song</button>
-      <button class="btn btn-outline btn-lg" id="uploadMp4Btn" onclick="document.getElementById('mp4Input').click()">&#127916; Upload MP4</button>
-      <input type="file" id="mp4Input" accept="video/mp4,audio/mp4,.mp4" style="display:none;" onchange="uploadMp4(event)">
+      <button class="btn btn-outline btn-lg" id="uploadMp4Btn" onclick="document.getElementById('mp4Input').click()">&#127925; Upload MP3 / MP4</button>
+      <input type="file" id="mp4Input" accept="audio/mpeg,video/mp4,audio/mp4,.mp3,.mp4" style="display:none;" onchange="uploadMp4(event)">
     </div>
     <div id="addFeedback" style="margin-top:8px;font-size:13px;font-weight:600;min-height:18px;"></div>
-    <div style="margin-top:4px;font-size:11.5px;color:var(--text-subtle);">MP4 files up to 50&nbsp;MB play sound only. <a href="#" onclick="testMp4Uploads(); return false;" style="color:inherit;text-decoration:underline;">Check MP4 upload setup</a></div>
+    <div style="margin-top:4px;font-size:11.5px;color:var(--text-subtle);">MP3 or MP4 files up to 50&nbsp;MB (MP4s play sound only). <a href="#" onclick="testMp4Uploads(); return false;" style="color:inherit;text-decoration:underline;">Check upload setup</a></div>
   </div>
 
   <!-- Song Request Panel (student-facing) -->
@@ -2564,12 +2564,12 @@ function esc(s) {
     .replace(/'/g,'&#39;');
 }
 
-// Uploaded MP4s have no YouTube thumbnail, so they get a little film tile.
+// Uploaded files have no YouTube thumbnail, so they get a little music tile.
 var FILE_TILE_URI = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100" viewBox="0 0 160 100">' +
   '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1B3A5C"/><stop offset="1" stop-color="#2A7F9E"/></linearGradient></defs>' +
   '<rect width="160" height="100" fill="url(#g)"/>' +
-  '<text x="80" y="66" font-size="46" text-anchor="middle">\ud83c\udfac</text></svg>');
+  '<text x="80" y="66" font-size="46" text-anchor="middle">\ud83c\udfb5</text></svg>');
 
 function thumbUrl(id) {
   return isFileId(id) ? FILE_TILE_URI : 'https://img.youtube.com/vi/' + id + '/mqdefault.jpg';
@@ -2952,8 +2952,8 @@ function updateVolumeIcon() {
 }
 
 // ── YouTube Player ───────────────────────────────────
-// ── Uploaded MP4 files (sound only) ────────────────────
-// An uploaded MP4 plays through a plain hidden audio element instead of the
+// ── Uploaded MP3 / MP4 files (sound only) ──────────────
+// An uploaded file plays through a plain hidden audio element instead of the
 // YouTube player. Everything else (controls, progress bar, pause/lock,
 // volume, likes...) talks to whichever player is active through the mp*
 // helpers below, so it doesn't need to know which kind of song is playing.
@@ -4009,7 +4009,7 @@ async function pasteSongs() {
   await savePlaylist(lastSnap);
 }
 
-// ── MP4 uploads ────────────────────────────────────────
+// ── MP3 / MP4 uploads ──────────────────────────────────
 // The file goes straight from this browser to Supabase Storage using a
 // one-time link the server hands out after checking the teacher password
 // (Netlify itself can't take files this big).
@@ -4024,8 +4024,19 @@ function mediaSay(msg, kind) {
   fb.textContent = msg;
 }
 function mediaMB(bytes) { return (bytes / 1048576).toFixed(1); }
+// The browser's reported type wins; if it's blank or unhelpful (common on
+// Windows), the file extension decides. The server applies the same rule.
+function uploadKind(file) {
+  var t = String(file.type || '');
+  if (/^audio\/(mpeg|mp3|mpeg3|x-mpeg|x-mp3)$/i.test(t)) return 'mp3';
+  if (/^(video|audio)\/mp4$/i.test(t)) return 'mp4';
+  if (/\.mp3$/i.test(file.name)) return 'mp3';
+  if (/\.mp4$/i.test(file.name)) return 'mp4';
+  return null;
+}
+function isSupportedUpload(file) { return uploadKind(file) !== null; }
 function friendlyTitle(filename) {
-  return String(filename).replace(/\.(mp4|m4a)$/i, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || 'Uploaded song';
+  return String(filename).replace(/\.(mp3|mp4|m4a)$/i, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || 'Uploaded song';
 }
 function setUploadBusy(busy) {
   mediaBusy = busy;
@@ -4044,14 +4055,14 @@ async function postJson(url, payload) {
 function describeMediaError(r) {
   var b = r.body || {}, e = b.error;
   if (e === 'locked') return 'Too many wrong passwords - uploads are locked for ' + (b.minutes || 10) + ' minutes.';
-  if (e === 'not_configured') return "MP4 uploads aren't set up yet (still missing: " + ((b.missing || []).join(', ') || 'some settings') + '). See the setup steps.';
-  if (e === 'table_missing') return 'MP4 upload setup in Supabase is incomplete - run add-mp4-uploads.sql.';
+  if (e === 'not_configured') return "Uploads aren't set up yet (still missing: " + ((b.missing || []).join(', ') || 'some settings') + '). See the setup steps.';
+  if (e === 'table_missing') return 'Upload setup in Supabase is incomplete - run add-media-uploads.sql.';
   if (e === 'storage_full') return 'Storage is full (' + b.usedMB + ' MB of ' + b.quotaMB + ' MB used). Remove some uploaded songs first.';
   if (e === 'too_big') return 'That file is over the ' + (b.maxMB || 50) + ' MB limit.';
-  if (e === 'not_mp4') return 'That is not an MP4 file.';
-  if (e === 'storage_error') return 'Supabase storage did not respond properly. Try "Check MP4 upload setup".';
+  if (e === 'unsupported_type' || e === 'not_mp4') return 'That is not an MP3 or MP4 file.';
+  if (e === 'storage_error') return 'Supabase storage did not respond properly. Try "Check upload setup".';
   if (r.status === 0) return "Couldn't reach the server - check the connection and try again.";
-  return 'Upload could not start (error ' + r.status + '). Try "Check MP4 upload setup".';
+  return 'Upload could not start (error ' + r.status + '). Try "Check upload setup".';
 }
 
 // Asks the server for permission to upload. Prompts for the teacher password
@@ -4081,12 +4092,15 @@ async function getUploadGrant(file) {
 // PUT the file to the signed link, exactly the way Supabase's own client
 // does (a multipart form: a cacheControl field, then the file under an
 // empty field name). XMLHttpRequest, because fetch can't report progress.
-function uploadWithProgress(url, file, onProgress) {
+function uploadWithProgress(url, file, contentType, onProgress) {
   return new Promise(function(resolve, reject) {
-    var blob = /^(video|audio)\/mp4$/i.test(file.type) ? file : file.slice(0, file.size, 'video/mp4');
+    // Send exactly the content type the server asked for (storage only allows
+    // audio/mpeg, video/mp4 and audio/mp4) - relabel the file if the browser
+    // reported something else, e.g. audio/mp3 or a blank type.
+    var blob = file.type === contentType ? file : file.slice(0, file.size, contentType);
     var form = new FormData();
     form.append('cacheControl', '31536000');
-    form.append('', blob, 'song.mp4');
+    form.append('', blob, contentType === 'audio/mpeg' ? 'song.mp3' : 'song.mp4');
     var xhr = new XMLHttpRequest();
     xhr.open('PUT', url);
     xhr.upload.onprogress = function(e) { if (e.lengthComputable) onProgress(Math.round(e.loaded / e.total * 100)); };
@@ -4109,7 +4123,7 @@ async function uploadMp4(event) {
   if (!file || mediaBusy) return;
   if (!requirePlaylistLoaded()) return;
 
-  if (!(/^(video|audio)\/mp4$/i.test(file.type) || /\.mp4$/i.test(file.name))) { mediaSay('That is not an MP4 file.', 'error'); return; }
+  if (!isSupportedUpload(file)) { mediaSay('That is not an MP3 or MP4 file.', 'error'); return; }
   if (file.size === 0) { mediaSay('That file is empty.', 'error'); return; }
   if (file.size > MEDIA_MAX_BYTES) {
     mediaSay('That file is ' + mediaMB(file.size) + ' MB - the limit is 50 MB. A shorter clip, or the audio on its own, will be smaller.', 'error');
@@ -4125,7 +4139,7 @@ async function uploadMp4(event) {
     var grant = await getUploadGrant(file);
     if (!grant) { keepMessage = true; return; }
     mediaSay('Uploading 0%...');
-    await uploadWithProgress(grant.uploadUrl, file, function(pct) { mediaSay('Uploading ' + pct + '%...'); });
+    await uploadWithProgress(grant.uploadUrl, file, grant.contentType || (uploadKind(file) === 'mp3' ? 'audio/mpeg' : 'video/mp4'), function(pct) { mediaSay('Uploading ' + pct + '%...'); });
 
     playlist.push({ id: grant.id, title: title, src: grant.publicUrl });
     render();
@@ -4152,12 +4166,12 @@ async function testMp4Uploads() {
     if (!pw) return;
     mediaPassword = pw.trim();
   }
-  mediaSay('Checking MP4 upload setup...');
+  mediaSay('Checking upload setup...');
   var r = await postJson('/api/media/selftest', { password: mediaPassword });
   if (r.status === 401) { mediaPassword = null; mediaSay('', ''); alert('That password was not accepted.'); return; }
   if (r.body && r.body.steps) {
-    mediaSay(r.body.ok ? 'MP4 uploads are working.' : 'MP4 upload setup has a problem - see the message.', r.body.ok ? 'ok' : 'error');
-    alert((r.body.ok ? 'MP4 uploads are set up correctly.\n\n' : 'MP4 upload check found a problem:\n\n') +
+    mediaSay(r.body.ok ? 'Uploads are working.' : 'Upload setup has a problem - see the message.', r.body.ok ? 'ok' : 'error');
+    alert((r.body.ok ? 'Uploads are set up correctly (MP3 and MP4).\n\n' : 'The upload check found a problem:\n\n') +
       r.body.steps.map(function(s) { return (s.ok ? '\u2714 ' : '\u2718 ') + s.step + (s.detail ? '  -  ' + s.detail : ''); }).join('\n'));
     return;
   }
