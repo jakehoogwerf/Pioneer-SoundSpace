@@ -16,7 +16,7 @@ const ALLOWED_CLASSES = new Set([
 
 type Song = { id: string; title: string; src?: string }
 
-// Uploaded MP4s: the song's id is f_ + 20 hex characters (22 chars, so it can
+// Uploaded MP3/MP4 files: the song's id is f_ + 20 hex characters (22 chars, so it can
 // never be mistaken for an 11-character YouTube id), and its src must be that
 // SAME file's public link in this project's media bucket. Anything else is
 // refused, so a playlist can't be pointed at arbitrary other files.
@@ -27,7 +27,7 @@ function validMediaSrc(value: unknown, id: string): string | null {
   try {
     const u = new URL(value)
     if (u.protocol !== 'https:' || !u.hostname.endsWith('.supabase.co')) return null
-    if (u.pathname !== MEDIA_PATH + id + '.mp4') return null
+    if (u.pathname !== MEDIA_PATH + id + '.mp4' && u.pathname !== MEDIA_PATH + id + '.mp3') return null
     return u.toString()
   } catch { return null }
 }
