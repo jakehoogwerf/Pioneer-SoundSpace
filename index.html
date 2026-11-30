@@ -424,7 +424,7 @@ var SOTW_FILE_TILE = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100" viewBox="0 0 160 100">' +
   '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1B3A5C"/><stop offset="1" stop-color="#2A7F9E"/></linearGradient></defs>' +
   '<rect width="160" height="100" fill="url(#g)"/>' +
-  '<text x="80" y="66" font-size="46" text-anchor="middle">\ud83c\udfac</text></svg>');
+  '<text x="80" y="66" font-size="46" text-anchor="middle">\ud83c\udfb5</text></svg>');
 
 async function loadSongOfTheWeek() {
   try {
@@ -439,7 +439,7 @@ async function loadSongOfTheWeek() {
     var plural = function(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); };
 
     var card = document.getElementById('sotwCard');
-    // Uploaded MP4 songs (22-char ids starting f_) have no YouTube thumbnail.
+    // Uploaded songs (22-char ids starting f_) have no YouTube thumbnail.
     var isUpload = w.songId.length > 11 && w.songId.indexOf('f_') === 0;
     document.getElementById('sotwThumb').src = isUpload ? SOTW_FILE_TILE : 'https://img.youtube.com/vi/' + encodeURIComponent(w.songId) + '/mqdefault.jpg';
     document.getElementById('sotwLabel').textContent = isCurrent ? '\ud83c\udfc6 Song of the Week' : '\ud83c\udfc6 Last Week\u2019s Song of the Week';
