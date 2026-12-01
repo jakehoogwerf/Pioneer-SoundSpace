@@ -1737,7 +1737,8 @@ body.has-player-bar {
 .focus-mode #recentPanel { display: none !important; }
 .focus-mode #likedPanel { display: none !important; }
 .focus-mode #reactionsPanel { display: none !important; }
-.focus-mode .admin-trigger { display: none; }
+.focus-mode .admin-trigger { opacity: 0; }   /* invisible (so it doesn't distract), but still there: hover or Tab to it */
+.focus-mode .admin-trigger:hover, .focus-mode .admin-trigger:focus-visible { opacity: .75; }
 
 /* ═══════════════════════════════════════════════
    Responsive — Tablet
@@ -2532,7 +2533,7 @@ body.has-player-bar {
         </div>
         <div class="admin-toggle">
           <div class="toggle-row">
-            <div class="toggle-info"><span>Focus Mode</span><small>Minimal view</small></div>
+            <div class="toggle-info"><span>Focus Mode</span><small>Minimal view. To turn it off later, triple-click the class name at the top of the page.</small></div>
             <label class="toggle-switch">
               <input type="checkbox" id="adminFocusToggle" onchange="toggleAdminFocus()">
               <span class="toggle-slider"></span>
@@ -5036,7 +5037,17 @@ function toggleAdminStudent() {
 }
 
 function toggleAdminFocus() {
-  focusMode = document.getElementById('adminFocusToggle').checked;
+  var box = document.getElementById('adminFocusToggle');
+  if (box.checked && !confirm(
+      'Focus Mode hides the Teacher Tools button and the settings button on this device.\n\n' +
+      'To turn it off again:\n' +
+      '  - triple-click the class name at the top of the page, then enter the master password, or\n' +
+      '  - add  &admin=1  to the end of the web address and press Enter.\n\n' +
+      'Turn Focus Mode on?')) {
+    box.checked = false;
+    return;
+  }
+  focusMode = box.checked;
   localStorage.setItem('pvs_focus_mode', focusMode);
   applyModes();
 }
@@ -5165,6 +5176,17 @@ async function init() {
 
   // Teacher UI
   applyTeacherUI();
+
+  // ?admin=1 on the end of the address opens the master-password box. It's the way back in if
+  // Focus Mode has hidden the settings button. (The address is tidied afterwards so a refresh doesn't ask again.)
+  try {
+    if (params.get('admin') === '1') {
+      var tidy = new URLSearchParams(window.location.search);
+      tidy.delete('admin');
+      history.replaceState(null, '', window.location.pathname + (tidy.toString() ? '?' + tidy.toString() : '') + window.location.hash);
+      setTimeout(function() { openAdmin(); }, 500);
+    }
+  } catch (e) {}
 
   // Title triple-click to open admin
   var titleEl = document.getElementById('classTitle');
