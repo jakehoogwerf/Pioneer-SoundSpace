@@ -1020,6 +1020,38 @@ body.has-player-bar {
   .focus-mode .song-row.has-handle.has-checkbox { grid-template-columns: 28px 68px 1fr auto; }
 }
 
+/* Renaming songs (teacher): a pencil button, and an editor that replaces the title in place */
+.song-row-rename {
+  width: 30px; height: 30px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; border: none; border-radius: 6px;
+  color: var(--text-muted); font-size: 15px; line-height: 1;
+  cursor: pointer; opacity: .9;
+  transition: background .15s, color .15s, opacity .15s;
+}
+.song-row:hover .song-row-rename, .song-row-rename:focus-visible { opacity: 1; }
+.song-row-rename:hover { background: var(--surface-hover); color: var(--text); }
+.song-row-rename-input {
+  display: block; width: 100%; box-sizing: border-box;
+  font-family: inherit; font-size: 14px; font-weight: 600; line-height: 1.35;
+  color: var(--text); background: var(--surface-raised);
+  border: 1.5px solid var(--gold); border-radius: 6px;
+  padding: 5px 8px; margin: 0; outline: none;
+  box-shadow: 0 0 0 3px rgba(200,149,42,.20);
+  /* rows are user-select:none, which stops typing in some browsers (Safari) unless undone here */
+  user-select: text; -webkit-user-select: text;
+  cursor: text;
+}
+.song-row.is-renaming { cursor: default; }
+.focus-mode .song-row-rename { display: none !important; }
+@media (max-width: 520px) {
+  .song-row-rename-input { font-size: 16px; }   /* 16px+ stops iPhones zooming the page when the box is tapped */
+  .song-row .song-row-rename { width: 28px; }
+  /* while typing, the box gets the whole width of the row, on its own line, so the name is readable */
+  .song-row.is-renaming .song-row-info { grid-column: 1 / -1; grid-row: 2; }
+  .song-row.is-renaming .song-row-actions { grid-column: -2 / -1; grid-row: 1; }
+}
+
 .order-toast {
   position: fixed; left: 50%; bottom: 104px;
   transform: translateX(-50%) translateY(10px);
@@ -3641,6 +3673,7 @@ function updateMarquee() {
 // ── Render Playlist ──────────────────────────────────
 function render() {
   if (dragState) endRowDrag(false); // the list is about to be rebuilt - abandon any drag in progress
+  if (renameState) finishRename(true, false); // ...and keep whatever name was being typed
   var div = document.getElementById('playlist');
   if (!div) return;
   div.innerHTML = '';
@@ -3660,6 +3693,7 @@ function render() {
 
     var showRemove = teacherMode && !focusMode;
     var showMove = teacherMode && !focusMode && playlist.length > 1;
+    var showRename = teacherMode && !focusMode;
     var liked = likedIds.has(song.id);
 
     row.innerHTML =
@@ -3672,6 +3706,7 @@ function render() {
         (isActive ? '<div class="song-row-status">Now playing</div><div class="song-row-wave"><i></i><i></i><i></i><i></i></div>' : '') +
       '</div>' +
       '<div class="song-row-actions">' +
+        (showRename ? '<button class="song-row-rename" title="Rename" aria-label="Rename song">&#9998;</button>' : '') +
         (showMove ? '<span class="song-row-move">' +
           '<button class="move-up" title="Move up" aria-label="Move up"' + (i === 0 ? ' disabled' : '') + '>&#9650;</button>' +
           '<button class="move-down" title="Move down" aria-label="Move down"' + (i === playlist.length - 1 ? ' disabled' : '') + '>&#9660;</button>' +
@@ -3682,7 +3717,7 @@ function render() {
 
     // Click to play
     row.addEventListener('click', function(e) {
-      if (e.target.closest('.song-row-remove') || e.target.closest('.song-row-like') || e.target.closest('.song-row-checkbox') || e.target.closest('.song-row-handle') || e.target.closest('.song-row-move')) return;
+      if (e.target.closest('.song-row-remove') || e.target.closest('.song-row-like') || e.target.closest('.song-row-checkbox') || e.target.closest('.song-row-handle') || e.target.closest('.song-row-move') || e.target.closest('.song-row-rename') || e.target.closest('.song-row-rename-input')) return;
       play(i);
     });
 
@@ -3704,6 +3739,15 @@ function render() {
         if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
         e.preventDefault(); e.stopPropagation();
         moveSong(i, i + (e.key === 'ArrowUp' ? -1 : 1), { focus: 'row' });
+      });
+    }
+
+    // Renaming: the pencil, or F2 on the focused row
+    if (showRename) {
+      var renameBtn = row.querySelector('.song-row-rename');
+      if (renameBtn) renameBtn.addEventListener('click', function(e) { e.stopPropagation(); startRename(i); });
+      row.addEventListener('keydown', function(e) {
+        if (e.key === 'F2' && !renameState) { e.preventDefault(); startRename(i); }
       });
     }
 
@@ -3772,11 +3816,12 @@ async function addSong() {
   render();
 
   // Get real title
+  var fetchedTitle = 'YouTube Video';
   try {
     var res = await fetch('https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=' + encodeURIComponent(id) + '&format=json');
-    if (res.ok) { var data = await res.json(); song.title = data.title || 'YouTube Video'; }
-    else { song.title = 'YouTube Video'; }
-  } catch(e) { song.title = 'YouTube Video'; }
+    if (res.ok) { var data = await res.json(); fetchedTitle = data.title || 'YouTube Video'; }
+  } catch(e) {}
+  if (song.title === 'Loading...') song.title = fetchedTitle; // (not if a name was typed in the meantime)
 
   render();
   if (feedback) { feedback.style.color = 'var(--text-muted)'; feedback.textContent = 'Saving...'; }
@@ -3917,10 +3962,10 @@ function playlistsMatch(a, b) {
 }
 
 async function pollServer() {
-  if (document.hidden || dragState || reorderPending) return;
+  if (document.hidden || dragState || reorderPending || renameState) return;
   try {
     var next = await loadPlaylist();
-    if (dragState || reorderPending) return; // a reorder began while this request was in flight - don't undo it
+    if (dragState || reorderPending || renameState) return; // an edit began while this request was in flight - don't undo it
     if (next === null) {
       // Couldn't reach the server - that is NOT an empty playlist. Keep
       // whatever we're showing and flag the problem.
@@ -4117,6 +4162,8 @@ var dragState = null;
 var reorderPending = false;   // a new order exists here that the server may not have yet
 var orderSaveTimer = null;
 var orderToastTimer = null;
+var orderSaveWhat = '';       // what is waiting to be saved: 'order', 'name', or 'changes' (both)
+function saveNoun() { return orderSaveWhat === 'name' ? 'new name' : orderSaveWhat === 'changes' ? 'changes' : 'new order'; }
 
 function showOrderToast(text, kind) {
   var t = document.getElementById('orderToast');
@@ -4163,11 +4210,14 @@ function moveSong(from, to, opts) {
   scheduleOrderSave();
 }
 
-function scheduleOrderSave() {
+// Used for both reorders and renames (it saves the whole playlist).
+function scheduleOrderSave(what) {
+  what = what || 'order';
+  orderSaveWhat = (!orderSaveWhat || orderSaveWhat === what) ? what : 'changes';
   reorderPending = true;
   clearTimeout(orderSaveTimer);
   orderSaveTimer = setTimeout(function() { flushOrderSave(1); }, 600);
-  showOrderToast('Saving new order...', 'pending');
+  showOrderToast('Saving ' + saveNoun() + '...', 'pending');
 }
 
 async function flushOrderSave(attempt) {
@@ -4183,8 +4233,10 @@ async function flushOrderSave(attempt) {
     return;
   }
   reorderPending = false;
-  if (res.ok) showOrderToast('Order saved \u2713');
-  else showOrderToast("Couldn't save the new order - it may switch back. Check the connection.", 'error');
+  var noun = saveNoun(), label = orderSaveWhat === 'name' ? 'Name' : orderSaveWhat === 'changes' ? 'Changes' : 'Order';
+  orderSaveWhat = '';
+  if (res.ok) showOrderToast(label + ' saved \u2713');
+  else showOrderToast("Couldn't save the " + noun + " - it may switch back. Check the connection.", 'error');
 }
 
 // Don't lose a move made in the last moment if the tab is hidden or closed.
@@ -4196,9 +4248,91 @@ function flushOrderNow() {
 document.addEventListener('visibilitychange', function() { if (document.hidden) flushOrderNow(); });
 window.addEventListener('pagehide', flushOrderNow);
 
+// ── Renaming songs (teacher) ───────────────────────────
+// The pencil (or F2) swaps the title for a text box right where it is.
+// Enter or clicking away saves, Escape cancels. The change is saved with the
+// same safe path as reordering. While the box is open, the periodic sync is
+// paused so it can't redraw the list and throw the typing away.
+var renameState = null;   // { id, index, row, titleEl, input }
+
+function cleanTitle(raw) {
+  return String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim().slice(0, 300);
+}
+
+function startRename(index) {
+  if (!teacherMode || focusMode) return;
+  if (renameState) finishRename(true, false);       // finish any other edit first
+  var song = playlist[index];
+  var row = document.querySelectorAll('#playlist .song-row')[index];
+  if (!song || !row) return;
+  var titleEl = row.querySelector('.song-row-title');
+  if (!titleEl) return;
+
+  var input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'song-row-rename-input';
+  input.maxLength = 300;
+  input.value = song.title || '';
+  input.setAttribute('aria-label', 'Song name');
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  titleEl.style.display = 'none';
+  titleEl.parentNode.insertBefore(input, titleEl.nextSibling);
+  row.classList.add('is-renaming');
+  renameState = { id: song.id, index: index, row: row, titleEl: titleEl, input: input };
+
+  input.addEventListener('keydown', function(e) {
+    e.stopPropagation();                             // typing must never trigger anything else on the page
+    if (e.key === 'Enter') { e.preventDefault(); finishRename(true, true); }
+    else if (e.key === 'Escape') { e.preventDefault(); finishRename(false, true); }
+  });
+  input.addEventListener('click', function(e) { e.stopPropagation(); });
+  input.addEventListener('blur', function() { if (renameState && renameState.input === input) finishRename(true, false); });
+  input.focus();
+  input.select();
+}
+
+// commit=true keeps the typed name; false discards it. The box is removed in
+// place (no list redraw), so clicking another button while typing still works.
+function finishRename(commit, refocus) {
+  var st = renameState;
+  if (!st) return;
+  renameState = null;                                // first, so the blur this causes does nothing
+  var next = cleanTitle(st.input.value);
+  var idx = playlist.findIndex(function(x) { return x.id === st.id; });
+
+  st.row.classList.remove('is-renaming');
+  if (st.input.parentNode) st.input.parentNode.removeChild(st.input);
+  st.titleEl.style.display = '';
+
+  if (commit && next && idx !== -1 && playlist[idx].title !== next) {   // blank or unchanged = no change
+    playlist[idx].title = next;
+    st.titleEl.textContent = next;
+    afterRename(playlist[idx]);
+    scheduleOrderSave('name');
+  }
+  if (refocus) { var btn = st.row.querySelector('.song-row-rename'); if (btn) btn.focus(); }
+}
+
+// Everywhere else the old name might still be showing on this device.
+function afterRename(song) {
+  if (currentIndex >= 0 && playlist[currentIndex] && playlist[currentIndex].id === song.id) {
+    var np = document.getElementById('nowPlaying');
+    if (np) np.textContent = song.title;
+    updateMarquee();
+  }
+  if (likedIds.has(song.id)) renderLikedPanel();
+  try {
+    var r = JSON.parse(localStorage.getItem('pvs_recent') || '[]'), hit = false;
+    r.forEach(function(x) { if (x.id === song.id && x.title !== song.title) { x.title = song.title; hit = true; } });
+    if (hit) { localStorage.setItem('pvs_recent', JSON.stringify(r)); renderRecent(); }
+  } catch (e) {}
+}
+
 // ── drag and drop (pointer events: mouse, touch and pen) ──
 function startRowDrag(e, index) {
   if (!teacherMode || focusMode || dragState) return;
+  if (renameState) finishRename(true, false); // settle the name being typed before measuring the rows
   if (e.pointerType === 'mouse' && e.button !== 0) return;
   var list = document.getElementById('playlist');
   var rows = Array.prototype.slice.call(list.querySelectorAll('.song-row'));
@@ -4979,7 +5113,7 @@ async function backfillTitles() {
     if (!s.title || s.title === 'YouTube Video' || s.title === 'Loading...') {
       try {
         var res = await fetch('https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=' + encodeURIComponent(s.id) + '&format=json');
-        if (res.ok) { var d = await res.json(); if (d.title) { s.title = d.title; changed = true; } }
+        if (res.ok) { var d = await res.json(); if (d.title && (!s.title || s.title === 'YouTube Video' || s.title === 'Loading...')) { s.title = d.title; changed = true; } } // (not if a name was typed in the meantime)
       } catch(e) {}
     }
   }
