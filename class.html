@@ -965,6 +965,76 @@ body.has-player-bar {
 }
 .song-row.has-checkbox { grid-template-columns: 28px 68px 1fr auto; }
 
+/* Reordering songs (teacher): a drag handle column, plus up/down arrows */
+.song-row.has-handle { grid-template-columns: 22px 68px 1fr auto; }
+.song-row.has-handle.has-checkbox { grid-template-columns: 28px 22px 68px 1fr auto; }
+.song-row-handle {
+  display: flex; align-items: center; justify-content: center;
+  width: 22px; height: 40px;
+  color: var(--text-muted);
+  font-size: 17px; line-height: 1; letter-spacing: -6px;
+  cursor: grab;
+  touch-action: none;            /* so dragging on a touchscreen doesn't scroll the page */
+  user-select: none; -webkit-user-select: none;
+  border-radius: 6px;
+  opacity: .95;
+  transition: background .15s, color .15s, opacity .15s;
+}
+.song-row:hover .song-row-handle, .song-row-handle:hover { opacity: 1; color: var(--text); background: var(--surface-hover); }
+.song-row-handle:active { cursor: grabbing; }
+.song-row-move { display: inline-flex; flex-direction: column; gap: 1px; margin-right: 2px; }
+.song-row-move button {
+  width: 30px; height: 21px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; border: none; border-radius: 5px;
+  color: var(--text-muted); font-size: 11px; line-height: 1;
+  cursor: pointer; opacity: 1;
+  transition: background .15s, color .15s, opacity .15s;
+}
+.song-row:hover .song-row-move button:not(:disabled), .song-row-move button:focus-visible { opacity: 1; }
+.song-row-move button:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+.song-row-move button:disabled { opacity: .2; cursor: default; }
+.song-row.is-dragging {
+  z-index: 20; transition: none !important; cursor: grabbing;
+  box-shadow: 0 12px 30px rgba(0,0,0,.30);
+  border-color: var(--gold);
+}
+#playlist.is-reordering { user-select: none; -webkit-user-select: none; }
+#playlist.is-reordering .song-row:not(.is-dragging) { transition: transform .16s ease; }
+/* Like the tick-boxes, these show whenever Teacher Tools are unlocked. (They
+   deliberately ignore Student Mode, which only hides the delete button.) */
+.focus-mode .song-row-handle, .focus-mode .song-row-move { display: none !important; }
+.focus-mode .song-row.has-handle { grid-template-columns: 68px 1fr auto; }
+.focus-mode .song-row.has-handle.has-checkbox { grid-template-columns: 28px 68px 1fr auto; }
+
+/* Phones: give the title more room when the teacher's reorder controls are showing */
+@media (max-width: 520px) {
+  .song-row.has-handle { gap: 6px; padding: 8px 8px; grid-template-columns: 18px 52px 1fr auto; }
+  .song-row.has-handle.has-checkbox { grid-template-columns: 22px 18px 52px 1fr auto; }
+  .song-row.has-handle .song-row-thumb { width: 52px; height: 40px; border-radius: 6px; }
+  .song-row.has-handle .song-row-handle { width: 18px; font-size: 16px; position: relative; }
+  .song-row.has-handle .song-row-handle::before { content: ''; position: absolute; inset: -8px -3px; } /* bigger target for a thumb */
+  .song-row.has-handle .song-row-move { margin-right: 0; }
+  .song-row.has-handle .song-row-like { width: 30px; }
+  .focus-mode .song-row.has-handle { grid-template-columns: 68px 1fr auto; }
+  .focus-mode .song-row.has-handle.has-checkbox { grid-template-columns: 28px 68px 1fr auto; }
+}
+
+.order-toast {
+  position: fixed; left: 50%; bottom: 104px;
+  transform: translateX(-50%) translateY(10px);
+  background: var(--surface-raised); color: var(--text);
+  border: 1px solid var(--border);
+  padding: 8px 16px; border-radius: 999px;
+  font-size: 13px; font-weight: 600;
+  box-shadow: 0 6px 24px rgba(0,0,0,.25);
+  opacity: 0; pointer-events: none;
+  transition: opacity .2s, transform .2s;
+  z-index: 450; max-width: 90vw; text-align: center;
+}
+.order-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+.order-toast.error { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-text); }
+
 /* ═══════════════════════════════════════════════
    Teacher Panel
    ═══════════════════════════════════════════════ */
@@ -3570,6 +3640,7 @@ function updateMarquee() {
 
 // ── Render Playlist ──────────────────────────────────
 function render() {
+  if (dragState) endRowDrag(false); // the list is about to be rebuilt - abandon any drag in progress
   var div = document.getElementById('playlist');
   if (!div) return;
   div.innerHTML = '';
@@ -3588,6 +3659,7 @@ function render() {
     row.setAttribute('tabindex', '0');
 
     var showRemove = teacherMode && !focusMode;
+    var showMove = teacherMode && !focusMode && playlist.length > 1;
     var liked = likedIds.has(song.id);
 
     row.innerHTML =
@@ -3600,15 +3672,40 @@ function render() {
         (isActive ? '<div class="song-row-status">Now playing</div><div class="song-row-wave"><i></i><i></i><i></i><i></i></div>' : '') +
       '</div>' +
       '<div class="song-row-actions">' +
+        (showMove ? '<span class="song-row-move">' +
+          '<button class="move-up" title="Move up" aria-label="Move up"' + (i === 0 ? ' disabled' : '') + '>&#9650;</button>' +
+          '<button class="move-down" title="Move down" aria-label="Move down"' + (i === playlist.length - 1 ? ' disabled' : '') + '>&#9660;</button>' +
+        '</span>' : '') +
         '<button class="song-row-like' + (liked ? ' is-liked' : '') + '" title="' + (liked ? 'Unlike' : 'Like') + '">' + (liked ? '&#10084;&#65039;' : '&#129293;') + '</button>' +
         (showRemove ? '<button class="song-row-remove" title="Remove">&#10005;</button>' : '') +
       '</div>';
 
     // Click to play
     row.addEventListener('click', function(e) {
-      if (e.target.closest('.song-row-remove') || e.target.closest('.song-row-like') || e.target.closest('.song-row-checkbox')) return;
+      if (e.target.closest('.song-row-remove') || e.target.closest('.song-row-like') || e.target.closest('.song-row-checkbox') || e.target.closest('.song-row-handle') || e.target.closest('.song-row-move')) return;
       play(i);
     });
+
+    // Reordering: drag handle, up/down arrows, Alt+Up / Alt+Down on the focused row
+    if (showMove) {
+      var handle = document.createElement('div');
+      handle.className = 'song-row-handle';
+      handle.title = 'Drag to reorder';
+      handle.innerHTML = '&#8942;&#8942;';
+      handle.addEventListener('pointerdown', function(e) { startRowDrag(e, i); });
+      handle.addEventListener('click', function(e) { e.stopPropagation(); });
+      row.insertBefore(handle, row.firstChild);
+      row.classList.add('has-handle');
+
+      var upBtn = row.querySelector('.move-up'), downBtn = row.querySelector('.move-down');
+      if (upBtn) upBtn.addEventListener('click', function(e) { e.stopPropagation(); moveSong(i, i - 1, { focus: 'up' }); });
+      if (downBtn) downBtn.addEventListener('click', function(e) { e.stopPropagation(); moveSong(i, i + 1, { focus: 'down' }); });
+      row.addEventListener('keydown', function(e) {
+        if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+        e.preventDefault(); e.stopPropagation();
+        moveSong(i, i + (e.key === 'ArrowUp' ? -1 : 1), { focus: 'row' });
+      });
+    }
 
     // Like button
     var likeBtn = row.querySelector('.song-row-like');
@@ -3795,7 +3892,8 @@ async function savePlaylist(bodyStr, allowEmpty, quiet) {
   var result;
   try {
     var res = await fetch(apiUrl + (allowEmpty ? '?confirm=true' : ''), {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: bodyStr
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: bodyStr,
+      keepalive: bodyStr.length < 60000 // lets a save finish even if the tab is closed right after
     });
     result = res.ok ? { ok: true } : { ok: false, error: 'error ' + res.status };
   } catch (e) {
@@ -3819,9 +3917,10 @@ function playlistsMatch(a, b) {
 }
 
 async function pollServer() {
-  if (document.hidden) return;
+  if (document.hidden || dragState || reorderPending) return;
   try {
     var next = await loadPlaylist();
+    if (dragState || reorderPending) return; // a reorder began while this request was in flight - don't undo it
     if (next === null) {
       // Couldn't reach the server - that is NOT an empty playlist. Keep
       // whatever we're showing and flag the problem.
@@ -4007,6 +4106,187 @@ async function pasteSongs() {
   render(); updateNowPlaying();
   lastSnap = JSON.stringify(playlist);
   await savePlaylist(lastSnap);
+}
+
+// ── Reordering songs (teacher) ─────────────────────────
+// Three ways to move a song: drag its handle, the up/down arrows, or Alt+Up /
+// Alt+Down on the focused row. The new order shows straight away and is saved
+// to the server shortly after the last move. Until it's saved, the periodic
+// sync is paused so it can't put the old order back.
+var dragState = null;
+var reorderPending = false;   // a new order exists here that the server may not have yet
+var orderSaveTimer = null;
+var orderToastTimer = null;
+
+function showOrderToast(text, kind) {
+  var t = document.getElementById('orderToast');
+  if (!t) {
+    t = document.createElement('div');
+    t.id = 'orderToast';
+    t.setAttribute('role', 'status');
+    document.body.appendChild(t);
+  }
+  t.textContent = text;
+  t.className = 'order-toast show' + (kind === 'error' ? ' error' : '');
+  clearTimeout(orderToastTimer);
+  if (kind !== 'pending') orderToastTimer = setTimeout(function() { t.classList.remove('show'); }, kind === 'error' ? 9000 : 2200);
+}
+
+function moveSong(from, to, opts) {
+  opts = opts || {};
+  if (!teacherMode) return;
+  if (from === to || from < 0 || to < 0 || from >= playlist.length || to >= playlist.length) return;
+  if (!requirePlaylistLoaded()) return;
+
+  // Remember which songs are playing / ticked by identity, because both are
+  // tracked by position and positions are about to change.
+  var playingId = (currentIndex >= 0 && playlist[currentIndex]) ? playlist[currentIndex].id : null;
+  var ticked = {};
+  selectedSongs.forEach(function(i) { if (playlist[i]) ticked[playlist[i].id] = true; });
+
+  var song = playlist.splice(from, 1)[0];
+  playlist.splice(to, 0, song);
+
+  if (playingId !== null) currentIndex = playlist.findIndex(function(x) { return x.id === playingId; });
+  selectedSongs.clear();
+  playlist.forEach(function(x, i) { if (ticked[x.id]) selectedSongs.add(i); });
+
+  render(); updateNowPlaying(); renderLikedPanel();
+
+  if (opts.focus) { // keep keyboard focus on the song that moved
+    var row = document.querySelectorAll('#playlist .song-row')[to];
+    if (row) {
+      var el = opts.focus === 'up' ? row.querySelector('.move-up:not(:disabled)') : opts.focus === 'down' ? row.querySelector('.move-down:not(:disabled)') : null;
+      (el || row).focus();
+    }
+  }
+  scheduleOrderSave();
+}
+
+function scheduleOrderSave() {
+  reorderPending = true;
+  clearTimeout(orderSaveTimer);
+  orderSaveTimer = setTimeout(function() { flushOrderSave(1); }, 600);
+  showOrderToast('Saving new order...', 'pending');
+}
+
+async function flushOrderSave(attempt) {
+  orderSaveTimer = null;
+  var body = JSON.stringify(playlist);
+  lastSnap = body;
+  // Quiet on early attempts so a brief hiccup doesn't flash a warning; the
+  // last attempt is loud (it raises the red "not saved" bar).
+  var res = await savePlaylist(body, false, attempt < 3);
+  if (orderSaveTimer) return; // moved again while saving - that move's own save covers everything
+  if (!res.ok && !res.blocked && attempt < 3) {
+    orderSaveTimer = setTimeout(function() { flushOrderSave(attempt + 1); }, 2500);
+    return;
+  }
+  reorderPending = false;
+  if (res.ok) showOrderToast('Order saved \u2713');
+  else showOrderToast("Couldn't save the new order - it may switch back. Check the connection.", 'error');
+}
+
+// Don't lose a move made in the last moment if the tab is hidden or closed.
+function flushOrderNow() {
+  if (!orderSaveTimer) return;
+  clearTimeout(orderSaveTimer);
+  flushOrderSave(1);
+}
+document.addEventListener('visibilitychange', function() { if (document.hidden) flushOrderNow(); });
+window.addEventListener('pagehide', flushOrderNow);
+
+// ── drag and drop (pointer events: mouse, touch and pen) ──
+function startRowDrag(e, index) {
+  if (!teacherMode || focusMode || dragState) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  var list = document.getElementById('playlist');
+  var rows = Array.prototype.slice.call(list.querySelectorAll('.song-row'));
+  if (rows.length < 2 || !rows[index]) return;
+  e.preventDefault();
+
+  var sy = window.pageYOffset || 0;
+  var rects = rows.map(function(r) { var b = r.getBoundingClientRect(); return { top: b.top + sy, height: b.height }; });
+  var gap = Math.max(0, rects[1].top - (rects[0].top + rects[0].height));
+  dragState = {
+    from: index, to: index, rows: rows, rects: rects, list: list,
+    step: rects[index].height + gap,           // how far the other rows slide to make room
+    startY: e.clientY, clientY: e.clientY, startScroll: sy,
+    pointerId: e.pointerId, raf: 0
+  };
+  rows[index].classList.add('is-dragging');
+  list.classList.add('is-reordering');
+  try { e.target.setPointerCapture(e.pointerId); } catch (err) {}
+  document.addEventListener('pointermove', onRowDragMove);
+  document.addEventListener('pointerup', onRowDragUp);
+  document.addEventListener('pointercancel', onRowDragCancel);
+  document.addEventListener('keydown', onRowDragKey, true);
+  dragState.raf = requestAnimationFrame(dragAutoScroll);
+}
+function onRowDragMove(e) {
+  if (!dragState || e.pointerId !== dragState.pointerId) return;
+  dragState.clientY = e.clientY;
+  updateRowDrag();
+}
+function onRowDragUp(e) { if (dragState && e.pointerId === dragState.pointerId) endRowDrag(true); }
+function onRowDragCancel(e) { if (dragState && e.pointerId === dragState.pointerId) endRowDrag(false); }
+function onRowDragKey(e) { if (e.key === 'Escape' && dragState) { e.preventDefault(); e.stopPropagation(); endRowDrag(false); } }
+
+function updateRowDrag() {
+  var d = dragState;
+  if (!d) return;
+  var n = d.rows.length, from = d.from;
+  var dy = (d.clientY - d.startY) + ((window.pageYOffset || 0) - d.startScroll);
+  // keep the dragged row inside the list
+  var minDy = d.rects[0].top - d.rects[from].top;
+  var maxDy = (d.rects[n - 1].top + d.rects[n - 1].height - d.rects[from].height) - d.rects[from].top;
+  dy = Math.max(minDy, Math.min(maxDy, dy));
+
+  var mid = d.rects[from].top + dy + d.rects[from].height / 2, to = from;
+  // (reaching a neighbour's midpoint exactly counts as passing it, so dragging
+  // to the very end of the list really does land last / first)
+  while (to < n - 1 && mid >= d.rects[to + 1].top + d.rects[to + 1].height / 2) to++;
+  while (to > 0 && mid <= d.rects[to - 1].top + d.rects[to - 1].height / 2) to--;
+  d.to = to;
+
+  d.rows[from].style.transform = 'translateY(' + dy + 'px)';
+  for (var j = 0; j < n; j++) {
+    if (j === from) continue;
+    var shift = 0;
+    if (from < to && j > from && j <= to) shift = -d.step;
+    else if (from > to && j >= to && j < from) shift = d.step;
+    d.rows[j].style.transform = shift ? 'translateY(' + shift + 'px)' : '';
+  }
+}
+
+// Scroll the page while the row is held near the top or bottom edge.
+function dragAutoScroll() {
+  var d = dragState;
+  if (!d) return;
+  // The page has a sticky header on top and a fixed player bar at the bottom,
+  // so the scroll zones are the strips just inside those, not the raw edges.
+  var vh = window.innerHeight || 800, zone = 56, speed = 0;
+  var hdr = document.querySelector('.site-header'), bar = document.querySelector('.player-bar');
+  var topLimit = (hdr && hdr.offsetHeight) ? Math.max(0, hdr.getBoundingClientRect().bottom) : 0;
+  var bottomLimit = (bar && bar.offsetHeight) ? Math.min(vh, bar.getBoundingClientRect().top) : vh;
+  if (d.clientY < topLimit + zone) speed = -Math.min(24, Math.ceil((topLimit + zone - d.clientY) / 4));
+  else if (d.clientY > bottomLimit - zone) speed = Math.min(24, Math.ceil((d.clientY - (bottomLimit - zone)) / 4));
+  if (speed) { window.scrollBy(0, speed); updateRowDrag(); }
+  d.raf = requestAnimationFrame(dragAutoScroll);
+}
+
+function endRowDrag(commit) {
+  var d = dragState;
+  if (!d) return;
+  dragState = null;
+  cancelAnimationFrame(d.raf);
+  document.removeEventListener('pointermove', onRowDragMove);
+  document.removeEventListener('pointerup', onRowDragUp);
+  document.removeEventListener('pointercancel', onRowDragCancel);
+  document.removeEventListener('keydown', onRowDragKey, true);
+  d.rows.forEach(function(r) { r.style.transform = ''; r.classList.remove('is-dragging'); });
+  d.list.classList.remove('is-reordering');
+  if (commit && d.to !== d.from) moveSong(d.from, d.to);
 }
 
 // ── MP3 / MP4 uploads ──────────────────────────────────
